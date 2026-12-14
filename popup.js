@@ -14,822 +14,523 @@
  * limitations under the License.
  */
 
-window.browser = window.browser || window.chrome;
+import { highlightAll } from "./third_party/microlighter/index.js";
+import { collectPageInfo, fetchScripts } from "./collect.js";
+import { h, link } from "./dom.js";
+import { renderManifest } from "./manifest-view.js";
+import { loadScripts } from "./scripts.js";
 
-const beautifyCode = (source) => {
-  const beautified = window.beautifier.js(source, {
-    indent_size: 2,
-    no_preserve_newlines: true,
-    wrap_line_length: 80,
-    end_with_newline: true,
+const container = document.getElementById("container");
+
+const showStatus = (...children) =>
+  container.replaceChildren(h("p", { className: "status" }, ...children));
+
+const codeBlock = (code, language = "javascript") =>
+  h(
+    "pre",
+    { className: "code" },
+    h("code", { className: `language-${language}` }, code),
+  );
+
+const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** Runs a function from `collect.js` in the inspected tab. */
+const runInTab = async (tabId, func, args = []) => {
+  const [injection] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func,
+    args,
   });
-  return Prism.highlight(beautified, Prism.languages.javascript);
+  if (injection?.error) {
+    throw new Error(injection.error.message ?? String(injection.error));
+  }
+  return injection?.result;
 };
 
-const parseManifest = (manifest, baseUrl) => {
-  const clusters = [
-    {
-      name: "Identity",
-      members: [
-        { key: "name", name: "Name" },
-        { key: "short_name", name: "Short Name" },
-        { key: "description", name: "Description" },
-      ],
-    },
-    {
-      name: "Presentation",
-      members: [
-        { key: "start_url", name: "Start URL" },
-        { key: "scope", name: "Scope" },
-        { key: "theme_color", name: "Theme Color" },
-        { key: "background_color", name: "Background Color" },
-        { key: "orientation", name: "Orientation" },
-        { key: "display", name: "Display" },
-        { key: "lang", name: "Language" },
-        { key: "dir", name: "Direction" },
-        { key: "iarc_rating_id", name: "IARC Rating ID" },
-        { key: "categories", name: "Categories" },
-      ],
-    },
-    {
-      name: "Icons",
-      members: [{ key: "icons", name: "Icons" }],
-    },
-    {
-      name: "Screenshots",
-      members: [{ key: "screenshots", name: "Screenshots" }],
-    },
-    {
-      name: "Related Applications",
-      members: [
-        {
-          key: "prefer_related_applications",
-          name: "Prefer Related Applications",
-        },
-        {
-          key: "related_applications",
-          name: "Related Applications",
-          submembers: [
-            { key: "min_version", name: "Minimum Version" },
-            { key: "fingerprints", name: "Fingerprints" },
-          ],
-        },
-      ],
-    },
-    {
-      name: "Google Cloud Messaging (GCM)",
-      members: [
-        { key: "gcm_sender_id", name: "GCM Sender ID" },
-        { key: "gcm_user_visible_only", name: "GCM User Visible Only" },
-      ],
-    },
-    {
-      name: "Web Share",
-      members: [
-        { key: "share_target", name: "Share Target" },
-        { key: "supports_share", name: "Supports Share" },
-      ],
-    },
-    {
-      name: "Service Worker",
-      members: [
-        {
-          key: "serviceworker",
-          name: "Service Worker",
-          submembers: [
-            { key: "src", name: "Source" },
-            { key: "scope", name: "Scope" },
-            { key: "type", name: "Type" },
-            { key: "use_cache", name: "Use Cache" },
-          ],
-        },
-      ],
-    },
+const MIME_ICONS = [
+  [/^text\/css$/, "🖌"],
+  [/^audio\//, "🔈"],
+  [/^video\//, "📹"],
+  [/javascript|ecmascript/, "📝"],
+  [/^text\/html/, "📄"],
+  [/font/, "🔡"],
+  [/^application\/manifest\+json/, "📃"],
+  [/json/, "🔖"],
+  [/^application\/wasm/, "⚙️"],
+];
+
+const renderCacheEntryType = ({ mime, url }) => {
+  if (mime?.startsWith("image/")) {
+    return h(
+      "a",
+      { href: url, target: "_blank", rel: "noopener", title: mime },
+      h("img", { className: "preview", src: url, alt: "", loading: "lazy" }),
+    );
+  }
+  const [, icon] = MIME_ICONS.find(([pattern]) => pattern.test(mime ?? "")) ?? [
+    null,
+    "❓",
   ];
-
-  // Helper function to get absolute URLs
-  const absoluteUrl = (urlString) => {
-    if (!urlString) {
-      return false;
-    }
-    let url;
-    try {
-      url = new URL(urlString, baseUrl);
-    } catch (e) {
-      return false;
-    }
-    return url.toString();
-  };
-
-  // Helper function to get SVG
-  const getRect = (fill) => {
-    return `
-        <svg width="15" height="15" viewBox="0 0 15 15"
-            xmlns="http://www.w3.org/2000/svg">
-          <rect x="0" y="0" width="15" height="15" rx="3" ry="3"
-            fill="${fill}" stroke="#ddd" />
-        </svg>`;
-  };
-
-  let lastSize;
-  const manifestHtml = [];
-  clusters.forEach((cluster) => {
-    manifestHtml.push(`
-        <tr>
-          <th colspan="2">${cluster.name}</th>
-        </tr>`);
-    lastSize = manifestHtml.length;
-    cluster.members.forEach((key) => {
-      const keyName = key.name;
-      const keyId = key.key;
-      const submembers = key.submembers || null;
-      if (/_color$/.test(keyId) && manifest[keyId]) {
-        manifestHtml.push(`
-            <tr>
-              <td>${keyName}</td>
-              <td>${getRect(manifest[keyId])} ${manifest[keyId]}</td>
-            </tr>`);
-      } else if (
-        (/^icons$/.test(keyId) || /^screenshots/.test(keyId)) &&
-        manifest[keyId] &&
-        Array.isArray(manifest[keyId])
-      ) {
-        // Sort icons by increasing size
-        manifest[keyId]
-          .sort((a, b) => {
-            return (
-              parseInt(a.sizes.split(" ")[0].split(/x/i)[0], 10) -
-              parseInt(b.sizes.split(" ")[0].split(/x/i)[0], 10)
-            );
-          })
-          .forEach((icon) => {
-            const src = absoluteUrl(icon.src);
-            let width;
-            let height;
-            const sizesNotSpecified = /any/.test(icon.sizes);
-            if (sizesNotSpecified) {
-              width = 64;
-              height = "auto";
-            } else {
-              const firstSize = icon.sizes.split(" ")[0].split(/x/i);
-              width = firstSize[0];
-              height = firstSize[1] || "";
-            }
-            const type = icon.type || "";
-            if (sizesNotSpecified) {
-              manifestHtml.push(`
-                <tr>
-                  <td>any</td>
-                  <td>
-                    <img style="width:${width}px;height:${height};"
-                        src="${src}"
-                        title="${type ? type + " " : ""}any">
-                  </td>
-                </tr>`);
-            } else {
-              manifestHtml.push(`
-                <tr>
-                  <td>${width}x${height}</td>
-                  <td>
-                    <img style="width:${width}px;height:${height}px;"
-                        src="${src}"
-                        title="${type ? type + " " : ""}${width}x${height}">
-                  </td>
-                </tr>`);
-            }
-          });
-      } else if (
-        (/^scope$/.test(keyId) || /^start_url$/.test(keyId)) &&
-        manifest[keyId]
-      ) {
-        manifest[keyId] = absoluteUrl(manifest[keyId]);
-        manifestHtml.push(`
-            <tr>
-              <td>${keyName}</td>
-              <td>
-                <a href="${manifest[keyId]}" title="${manifest[keyId]}">
-                  ${manifest[keyId]}
-                </a>
-              </td>
-            </tr>`);
-      } else if (
-        /^categories$/.test(keyId) &&
-        manifest[keyId] &&
-        Array.isArray(manifest[keyId])
-      ) {
-        manifestHtml.push(`
-            <tr>
-              <td>${keyName}</td>
-              <td>${manifest[keyId].join(", ")}</td>
-            </tr>`);
-      } else if (
-        /^prefer_related_applications$/.test(keyId) &&
-        typeof manifest[keyId] === "boolean"
-      ) {
-        manifestHtml.push(`
-            <tr>
-              <td>${keyName}</td>
-              <td>${manifest[keyId] === true ? "true" : "false"}</td>
-            </tr>`);
-      } else if (
-        /^related_applications$/.test(keyId) &&
-        manifest[keyId] &&
-        Array.isArray(manifest[keyId])
-      ) {
-        manifest[keyId].forEach((relatedApplication) => {
-          const platform = relatedApplication.platform;
-          if (!platform) {
-            return;
-          }
-          const url = absoluteUrl(relatedApplication.url);
-          const id = relatedApplication.id || "";
-          if (!url && !id) {
-            return;
-          }
-          const values = {
-            min_version: relatedApplication.min_version || "",
-            fingerprints: relatedApplication.fingerprints || "",
-          };
-          if (url) {
-            manifestHtml.push(`
-                <tr>
-                  <td>${platform}</td>
-                  <td>
-                    <a href="${url}" title="${id}">${url}</a>
-                    ${submembers
-                      .map((submember) => {
-                        if (values[submember.key]) {
-                          return `
-                            <div>
-                              <small>
-                                <strong>${submember.name}:</strong>
-                                ${
-                                  submember.key === "fingerprints"
-                                    ? values[submember.key]
-                                        .map((fingerprint) => {
-                                          return `
-                                          <div>
-                                            <code>${fingerprint.value}</code>
-                                            (${fingerprint.type})
-                                          </div>`;
-                                        })
-                                        .join("")
-                                    : values[submember.key]
-                                }
-                              </small>
-                            </div>`;
-                        }
-                      })
-                      .join("")}
-                  </td>
-                </tr>`);
-          } else {
-            manifestHtml.push(`
-                <tr>
-                  <td>${platform}</td>
-                  <td>${id}</a></td>
-                </tr>`);
-          }
-        });
-      } else if (
-        /^supports_share$/.test(keyId) &&
-        typeof manifest[keyId] === "boolean"
-      ) {
-        manifestHtml.push(`
-            <tr>
-              <td>${keyName}</td>
-              <td>${manifest[keyId] === true ? "true" : "false"}</td>
-            </tr>`);
-      } else if (
-        /^share_target$/.test(keyId) &&
-        typeof manifest[keyId] === "object"
-      ) {
-        manifestHtml.push(`
-            <tr>
-              <td>${keyName}</td>
-              <td>
-                <pre><code class="language-javascript">${beautifyCode(
-                  JSON.stringify(manifest[keyId]),
-                )}</code></pre>
-              </td>
-            </tr>`);
-      } else if (
-        /^serviceworker$/.test(keyId) &&
-        typeof manifest[keyId] === "object"
-      ) {
-        const serviceworker = manifest[keyId];
-        const values = {
-          src: serviceworker.src
-            ? `<a href="${absoluteUrl(serviceworker.src)}">
-                ${serviceworker.src}</a>`
-            : "",
-          scope: serviceworker.scope
-            ? `<a href="${absoluteUrl(serviceworker.scope)}">
-                ${serviceworker.scope}</a>`
-            : "",
-          type: serviceworker.type || "",
-          use_cache:
-            typeof serviceworker.use_cache === "boolean"
-              ? serviceworker.use_cache.toString()
-              : "",
-        };
-        submembers.forEach((submember) => {
-          if (values[submember.key]) {
-            manifestHtml.push(`
-              <tr>
-                <td>${submember.name}</td>
-                <td>${values[submember.key]}</td>
-              </tr>`);
-          }
-        });
-      } else if (manifest[keyId] !== undefined) {
-        manifestHtml.push(`
-            <tr>
-              <td>${keyName}</td>
-              <td title="${manifest[keyId]}">${manifest[keyId]}</td>
-            </tr>`);
-      }
-    });
-    // If the current cluster has no members, remove its header
-    if (lastSize === manifestHtml.length) {
-      manifestHtml.pop();
-    }
-  });
-  return manifestHtml.join("\n");
+  return h("span", { title: mime ?? "unknown" }, icon);
 };
 
-const getServiceWorkerHtml = (
-  state,
-  relativeScopeUrl,
-  relativeScriptUrl,
-  result,
-) => {
-  let beautifiedCode = beautifyCode(result.source);
-  for (importedScriptUrl in result.importedScripts) {
-    if (
-      !Object.prototype.hasOwnProperty.call(
-        result.importedScripts,
-        importedScriptUrl,
+const renderCaches = (caches) => {
+  if (caches.error) {
+    return [h("p", { className: "error" }, `⚠️ ${caches.error}`)];
+  }
+  const filter = h("input", {
+    type: "search",
+    className: "filter",
+    placeholder: "Filter URLs",
+    "aria-label": "Filter cached URLs",
+  });
+  const tables = caches.map((cache, i) => {
+    const rows = cache.entries
+      .toSorted(
+        (a, b) =>
+          (a.mime ?? "").localeCompare(b.mime ?? "") ||
+          a.url.localeCompare(b.url),
       )
-    ) {
-      continue;
+      .map((entry) =>
+        h(
+          "tr",
+          { dataset: { url: entry.url.toLowerCase() } },
+          h("td", {}, renderCacheEntryType(entry)),
+          h("td", {}, entry.method),
+          h("td", { className: "url" }, link(entry.url)),
+          h("td", {}, entry.type ?? ""),
+          h("td", {}, entry.status ?? ""),
+        ),
+      );
+    return h(
+      "details",
+      { open: i === 0, className: "cache" },
+      h(
+        "summary",
+        {},
+        "Cache “",
+        h("code", {}, cache.name),
+        `” · ${cache.total} ${cache.total === 1 ? "entry" : "entries"}`,
+        cache.total > cache.entries.length
+          ? ` (showing ${cache.entries.length})`
+          : "",
+      ),
+      h(
+        "div",
+        { className: "table-wrapper" },
+        h(
+          "table",
+          {},
+          h(
+            "thead",
+            {},
+            h(
+              "tr",
+              {},
+              ["Type", "Method", "URL", "Response", "Status"].map((name) =>
+                h("th", {}, name),
+              ),
+            ),
+          ),
+          h("tbody", {}, rows),
+        ),
+      ),
+    );
+  });
+  filter.addEventListener("input", () => {
+    const query = filter.value.trim().toLowerCase();
+    for (const row of container.querySelectorAll("details.cache tbody tr")) {
+      row.hidden = Boolean(query) && !row.dataset.url.includes(query);
     }
-    // From https://github.com/benjamingr/RegExp.escape/blob/master/polyfill.js
-    let regExpUrl = importedScriptUrl.replace(/[\\^$*+?.()|[\]{}]/g, "\\$&");
-    // Deal with potentially escaped forward slashes
-    regExpUrl = regExpUrl.replace(/\//g, "\\\\?/");
-    /* eslint-disable max-len */
-    const regExp = new RegExp(
-      `(importScripts[\\s\\S]*?\\([\\s\\S]*?)(["'])${regExpUrl}["']`,
-      "g",
-    );
-    /* eslint-enable max-len */
-    const code = beautifyCode(result.importedScripts[importedScriptUrl]);
-    beautifiedCode = beautifiedCode.replace(
-      regExp,
-      /* eslint-disable max-len */
-      // Can't have new lines here as the syntax highlighter chokes on them
-      `$1<details class="imported-script"><summary class="imported-script"><a href="${importedScriptUrl}">$2${importedScriptUrl}$2</a></summary><div>${code}</div></details>`,
-    );
-    /* eslint-enable max-len */
-  }
-  return `
-      <details open>
-        <summary>👷 Service Worker</summary>
-        <table>
-          <thead>
-            <tr>
-              <th>State</th>
-              <th>Scope</th>
-              <th>Script URL</th>
-              <th>Events</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>${
-                result.state === "activated"
-                  ? `\u2705\u00A0\u00A0${state}`
-                  : `\u274C\u00A0\u00A0${state}`
-              }
-              </td>
-              <td>
-                <a href="${result.scope}" title="${result.scope}">
-                  ${relativeScopeUrl}
-                </a>
-              </td>
-              <td>
-                <a href="${result.scriptUrl}" title="${result.scriptUrl}">
-                  ${relativeScriptUrl}
-                </a>
-              </td>
-              <td>
-                <ul id="events">
-                  ${result.events
-                    .sort()
-                    .map((event) => {
-                      return `
-                        <li>
-                          <input id="${event}" name="${event}" type="checkbox">
-                          <label for="${event}">${event}</label>
-                        </li>`;
-                    })
-                    .join("\n")}
-                </ul>
-              </td>
-            </tr>
-          </tbody>
-          <tbody>
-            <tr>
-              <th colspan="4">
-                Service Worker Code <small>(beautified)</small>
-                <span class="font-size">
-                  <label>
-                    <span class="smaller">🔠</span>
-                      <input type="range" min="50" max="100" step="5" value="75"
-                          id="font-size">
-                    <span class="bigger">🔠</span> Font Size
-                  </label>
-                </span>
-              </th>
-            </tr>
-            <tr>
-              <td colspan="4">
-                <pre id="sw-code"><code class="language-javascript">${beautifiedCode}</code></pre>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </details>`;
+  });
+  return [filter, ...tables];
 };
 
-const getManifestHtml = (result, baseUrl) => {
-  return `
-      <details>
-        <summary>📃 Web Manifest</summary>
-        <table>
-          <thead>
-            <tr>
-              <th colspan="2">Manifest URL</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td colspan="2">
-                <a href="${result.manifestUrl}" title="${result.manifestUrl}">
-                  ${result.manifestUrl}
-                </a>
-              </td>
-            </tr>
-            ${parseManifest(result.manifest, baseUrl)}
-          </tbody>
-        </table>
-      </details>`;
+const renderRegistration = (serviceWorker, tabId) => {
+  const workerState = (worker) =>
+    worker
+      ? `${worker.state === "activated" ? "✅" : "⏳"} ${capitalize(worker.state)}`
+      : "—";
+  const rows = [
+    ["Scope", serviceWorker.scope ? link(serviceWorker.scope) : "—"],
+    ["Script", serviceWorker.scriptURL ? link(serviceWorker.scriptURL) : "—"],
+    [
+      "Controls this page",
+      serviceWorker.controller
+        ? "✅ Yes"
+        : [
+            "❌ No, reload the page to let the service worker take control ",
+            h(
+              "button",
+              {
+                type: "button",
+                onclick: async () => {
+                  await chrome.tabs.reload(tabId);
+                  window.close();
+                },
+              },
+              "Reload",
+            ),
+          ],
+    ],
+    ["Active worker", workerState(serviceWorker.active)],
+    ["Waiting worker", workerState(serviceWorker.waiting)],
+    ["Installing worker", workerState(serviceWorker.installing)],
+    ["Update via cache", serviceWorker.updateViaCache ?? "—"],
+    [
+      "Navigation preload",
+      serviceWorker.navigationPreload
+        ? serviceWorker.navigationPreload.enabled
+          ? `Enabled (header value “${serviceWorker.navigationPreload.headerValue}”)`
+          : "Disabled"
+        : "—",
+    ],
+  ];
+  return h(
+    "table",
+    { className: "registration" },
+    h(
+      "tbody",
+      {},
+      rows.map(([label, value]) =>
+        h("tr", {}, h("th", { scope: "row" }, label), h("td", {}, value)),
+      ),
+    ),
+  );
 };
 
-const getCacheHtml = (cacheContents) => {
-  let html = `
-      <details>
-        <summary>🛢 Cache Storage</summary>
-        <div>`;
-  const columnNames = ["mime", "method", "url", "type"];
-  let first = true;
-  for (const cacheName in cacheContents) {
-    if (!cacheContents.hasOwnProperty(cacheName)) {
-      continue;
+/**
+ * Renders the service worker script and its imports, and wires up the event
+ * and import highlights. Returns the elements and a function to call once
+ * the code is in the document.
+ */
+const renderScripts = (scripts) => {
+  const blocks = new Map();
+  const scriptSections = scripts.map((script) => {
+    const block = codeBlock(script.code);
+    blocks.set(script.id, block);
+    const notes = [
+      script.error
+        ? h(
+            "p",
+            { className: "error" },
+            `⚠️ Couldn't load this script: ${script.error}`,
+          )
+        : null,
+      script.analysis.error
+        ? h(
+            "p",
+            { className: "warning" },
+            `⚠️ Couldn't parse this script, so imports and events may be missing: ${script.analysis.error.message}`,
+          )
+        : null,
+    ];
+    if (script.id === 0) {
+      return h(
+        "div",
+        { className: "script", dataset: { scriptId: script.id } },
+        notes,
+        block,
+      );
     }
-    html += `
-        <details${first ? " open" : ""}>
-          <summary class="cache-storage">Cache
-            "<code>${cacheName}</code>"
-          </summary>
-          <div class="table-wrapper">
-            <table>
-              <thead>
-                <tr>${columnNames
-                  .map((columnName) => {
-                    return `
-                        <th>${
-                          columnName === "url" || columnName === "mime"
-                            ? columnName.toUpperCase()
-                            : columnName.charAt(0).toUpperCase() +
-                              columnName.slice(1)
-                        }
-                        </th>`;
-                  })
-                  .join("\n")}
-                </tr>
-              </thead>
-              <tbody>${cacheContents[cacheName]
-                .sort((a, b) => {
-                  if (a.mime < b.mime) {
-                    return -1;
-                  }
-                  if (a.mime > b.mime) {
-                    return 1;
-                  }
-                  return 0;
-                })
-                .map((cacheEntry) => {
-                  const url = cacheEntry.url;
-                  const contentType = cacheEntry.mime;
-                  return `
-                      <tr>
-                        ${columnNames
-                          .map((columnName) => {
-                            if (columnName === "url") {
-                              return `
-                                <td>
-                                  <a href="${url}" title="${url}">${url}</a>
-                                </td>`;
-                            } else if (columnName === "mime") {
-                              if (/^image\//.test(contentType)) {
-                                return `
-                                  <td>
-                                    <a href="${url}" title="${url}">
-                                      <img class="preview" src="${url}"
-                                          title="${contentType}"
-                                          alt="${url}">
-                                    </a>
-                                  </td>`;
-                              } else if (/^text\/css$/.test(contentType)) {
-                                return `
-                                  <td>
-                                    <span title="${contentType}">🖌</span>
-                                  </td>`;
-                              } else if (/^audio\//.test(contentType)) {
-                                return `
-                                  <td>
-                                    <span title="${contentType}">🔈</span>
-                                  </td>`;
-                              } else if (/^video\//.test(contentType)) {
-                                return `
-                                  <td>
-                                    <span title="${contentType}">📹</span>
-                                  </td>`;
-                              } else if (/\/.*?javascript/.test(contentType)) {
-                                return `
-                                  <td>
-                                    <span title="${contentType}">📝</span>
-                                  </td>`;
-                              } else if (/^text\/html/.test(contentType)) {
-                                return `
-                                  <td>
-                                    <span title="${contentType}">📄</span>
-                                  </td>`;
-                              } else if (
-                                /^application\/.*?font/.test(contentType)
-                              ) {
-                                return `
-                                  <td>
-                                    <span title="${contentType}">🔡</span>
-                                  </td>`;
-                              } else if (/\/json/.test(contentType)) {
-                                return `
-                                  <td>
-                                    <span title="${contentType}">🔖</span>
-                                  </td>`;
-                              } else if (
-                                /application\/manifest\+json/.test(contentType)
-                              ) {
-                                return `
-                                  <td>
-                                    <span title="${contentType}">📃</span>
-                                  </td>`;
-                              } else {
-                                return `
-                                  <td>
-                                    <span title="unknown">❓</span>
-                                  </td>`;
-                              }
-                            } else {
-                              return `
-                                <td>
-                                  ${cacheEntry[columnName]}
-                                </td>`;
-                            }
-                          })
-                          .join("\n")}
-                      </tr>`;
-                })
-                .join("\n")}
-              </tbody>
-            </table>
-          </div>
-        </details>`;
-    first = false;
-  }
-  html += `
-      </div>
-    </details>`;
-  return html;
-};
-
-const renderHtml = (state, scope, relativeScriptUrl, result) => {
-  result.events = Object.keys(result.events);
-  let html = getServiceWorkerHtml(state, scope, relativeScriptUrl, result);
-  if (result.manifest) {
-    const baseUrl = result.manifestUrl.substring(
-      0,
-      result.manifestUrl.lastIndexOf("/") + 1,
+    return h(
+      "details",
+      {
+        className: "script imported",
+        dataset: { scriptId: script.id },
+        style: `--depth: ${script.depth}`,
+      },
+      h(
+        "summary",
+        {},
+        `${"↳ ".repeat(script.depth)}`,
+        h("code", {}, script.url),
+      ),
+      h("p", { className: "script-url" }, link(script.url, "Open the script")),
+      notes,
+      block,
     );
-    html += getManifestHtml(result, baseUrl);
-  }
-  if (result.cacheContents && Object.keys(result.cacheContents).length) {
-    html += getCacheHtml(result.cacheContents);
-  }
-  const container = document.querySelector("#container");
-  container.innerHTML = html;
-
-  // Allow changing the font size
-  const fontSize = document.querySelector("#font-size");
-  const pre = document.querySelector("#sw-code");
-  fontSize.addEventListener("input", (inputEvent) => {
-    pre.style.fontSize = `${parseInt(fontSize.value, 10) / 100}rem`;
   });
 
-  // Highlight the Service Worker events in the code
-  const events = document.querySelector("#events");
-  const code = pre.querySelector("code");
-  events.addEventListener("click", (clickEvent) => {
-    const target = clickEvent.target;
-    let input;
-    if (target.nodeName === "LABEL") {
-      input = events.querySelector(`#${target.getAttribute("for")}`);
-    } else if (target.nodeName === "INPUT") {
-      input = target;
-    } else {
+  const eventNames = [
+    ...new Set(
+      scripts.flatMap((script) =>
+        script.analysis.events.map(({ name }) => name),
+      ),
+    ),
+  ].sort();
+  const eventList = h(
+    "ul",
+    { className: "events" },
+    eventNames.length
+      ? eventNames.map((name) => {
+          const count = scripts.reduce(
+            (sum, script) =>
+              sum +
+              script.analysis.events.filter((event) => event.name === name)
+                .length,
+            0,
+          );
+          return h(
+            "li",
+            {},
+            h(
+              "label",
+              {},
+              h("input", { type: "checkbox", value: name }),
+              ` ${name}`,
+              count > 1 ? h("small", {}, ` ×${count}`) : null,
+            ),
+          );
+        })
+      : h("li", {}, "None found"),
+  );
+
+  const fontSize = h("input", {
+    type: "range",
+    min: 50,
+    max: 120,
+    step: 5,
+    value: 75,
+    "aria-label": "Code font size",
+  });
+  fontSize.addEventListener("input", () => {
+    container.style.setProperty(
+      "--code-font-size",
+      `${fontSize.value / 100}rem`,
+    );
+  });
+
+  const textNode = (scriptId) =>
+    blocks.get(scriptId).querySelector("code").firstChild;
+  const rangeIn = (scriptId, start, end) => {
+    const node = textNode(scriptId);
+    if (!node || end > node.length) {
+      return null;
+    }
+    const range = new Range();
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    return range;
+  };
+  const reveal = (scriptId, range) => {
+    for (
+      let element = blocks.get(scriptId);
+      element;
+      element = element.parentElement
+    ) {
+      if (element instanceof HTMLDetailsElement) {
+        element.open = true;
+      }
+    }
+    const rect = range.getBoundingClientRect();
+    if (rect.top < 0 || rect.bottom > innerHeight) {
+      scrollBy({ top: rect.top - innerHeight / 3, behavior: "smooth" });
+    }
+  };
+
+  /** Call once the code blocks are in the document and highlighted. */
+  const activate = () => {
+    if (!globalThis.Highlight || !CSS.highlights) {
       return;
     }
-    // Find addEventlistener('$event') style events
-    const tokenStrings = code.querySelectorAll(
-      "span.token.string",
-      "span.token.string.highlight",
-    );
-    tokenStrings.forEach((tokenString) => {
-      if (
-        tokenString.textContent !== `'${input.id}'` &&
-        tokenString.textContent !== `"${input.id}"`
-      ) {
-        return;
-      }
-      if (input.checked) {
-        tokenString.classList.add("highlight");
-        tokenString.scrollIntoViewIfNeeded();
-      } else {
-        tokenString.classList.remove("highlight");
-      }
-    });
-    // Find on$Event style events
-    const walker = document.createTreeWalker(
-      code,
-      NodeFilter.SHOW_TEXT,
-      null,
-      false,
-    );
-    let node;
-    while ((node = walker.nextNode())) {
-      if (new RegExp(`on${input.id}`).test(node.textContent.trim())) {
-        const previousSibling = node.previousSibling;
-        const nextSibling = node.nextSibling;
-        if (input.checked) {
-          previousSibling.classList.add("highlight");
-          nextSibling.classList.add("highlight");
-          previousSibling.scrollIntoViewIfNeeded();
-        } else {
-          previousSibling.classList.remove("highlight");
-          nextSibling.classList.remove("highlight");
+    // Underline the imported scripts that were loaded; a click on one
+    // jumps to its code.
+    const importHighlight = new Highlight();
+    for (const script of scripts) {
+      for (const entry of script.imports) {
+        const range =
+          entry.targetId !== null && rangeIn(script.id, entry.start, entry.end);
+        if (range) {
+          importHighlight.add(range);
         }
-        return;
       }
     }
+    CSS.highlights.set("swd-import", importHighlight);
+
+    const eventHighlight = new Highlight();
+    eventHighlight.priority = 1;
+    CSS.highlights.set("swd-event", eventHighlight);
+    eventList.addEventListener("change", (event) => {
+      const checked = new Set(
+        [...eventList.querySelectorAll("input:checked")].map(
+          (input) => input.value,
+        ),
+      );
+      eventHighlight.clear();
+      let first = null;
+      for (const script of scripts) {
+        for (const { name, start, end } of script.analysis.events) {
+          const range = checked.has(name) && rangeIn(script.id, start, end);
+          if (range) {
+            eventHighlight.add(range);
+            if (name === event.target.value && event.target.checked) {
+              first ??= { scriptId: script.id, range };
+            }
+          }
+        }
+      }
+      if (first) {
+        reveal(first.scriptId, first.range);
+      }
+    });
+  };
+
+  const codeSection = h("div", { className: "code-section" }, scriptSections);
+  codeSection.addEventListener("click", (event) => {
+    const code = event.target.closest?.("code");
+    const section = code?.closest("[data-script-id]");
+    if (!section || getSelection().type === "Range") {
+      return;
+    }
+    const position = document.caretPositionFromPoint?.(
+      event.clientX,
+      event.clientY,
+    );
+    const offset =
+      position?.offsetNode === code.firstChild ? position.offset : null;
+    if (offset === null) {
+      return;
+    }
+    const script = scripts[Number(section.dataset.scriptId)];
+    const entry = script.imports.find(
+      ({ start, end }) => offset >= start && offset <= end,
+    );
+    if (entry?.targetId !== null && entry?.targetId !== undefined) {
+      const target = blocks.get(entry.targetId);
+      target.closest("details").open = true;
+      target
+        .closest("details")
+        .scrollIntoView({ behavior: "smooth", block: "start" });
+    }
   });
+
+  return {
+    elements: [
+      h("h3", {}, "Events"),
+      eventList,
+      h(
+        "h3",
+        { className: "code-heading" },
+        "Code ",
+        h("small", {}, "(formatted)"),
+        h("label", { className: "font-size" }, "🔠 ", fontSize),
+      ),
+      codeSection,
+    ],
+    activate,
+  };
 };
 
-browser.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-  const currentTab = tabs[0];
-  browser.tabs.sendMessage(
-    currentTab.id,
-    { type: "getServiceWorker" },
-    (result) => {
-      if (!result.scriptUrl || !result.state) {
-        return;
-      }
-      const scriptUrl = new URL(result.scriptUrl);
-      const relativeScriptUrl = `${scriptUrl.pathname}${scriptUrl.search}`;
-      const scopeUrl = new URL(result.scope);
-      const relativeScopeUrl = `${scopeUrl.pathname}${scopeUrl.search}`;
-      const state =
-        result.state.charAt(0).toUpperCase() + result.state.slice(1);
-      // Find importScripts statements
-      let importedScriptsPromises = [];
-      const importedScriptsUrls = [];
-      result.events = {};
-      try {
-        esprima.parse(result.source, {}, (node) => {
-          if (
-            (node.type === "CallExpression" &&
-              node.callee.type === "Identifier" &&
-              node.callee.name === "importScripts" &&
-              node.arguments &&
-              Array.isArray(node.arguments)) ||
-            (node.type === "CallExpression" &&
-              node.callee.type === "MemberExpression" &&
-              node.callee.object.type === "Identifier" &&
-              node.callee.object.name === "self" &&
-              node.callee.property.type === "Identifier" &&
-              node.callee.property.name === "importScripts")
-          ) {
-            importedScriptsPromises = importedScriptsPromises.concat(
-              node.arguments.map((arg) => {
-                // This means ```importScripts(variable)``` rather than
-                //  ```importScripts('https://example.org/sw.js')```
-                if (arg.type !== "Literal") {
-                  return Promise.resolve("");
-                }
-                const importedScriptsUrl = arg.value.replace(/\\\//g, "/");
-                importedScriptsUrls.push(importedScriptsUrl);
-                return (
-                  fetch(new URL(importedScriptsUrl, result.scriptUrl), {
-                    credentials: "include",
-                  })
-                    .then((response) => {
-                      if (response.ok) {
-                        return response.text();
-                      }
-                      throw Error(`Couldn't load ${arg.value}`);
-                    })
-                    // Fail gracefully if the linked script can't be loaded
-                    .catch((e) => "")
-                );
-              }),
-            );
-          }
-        });
-      } catch (parseError) {
-        result.source = JSON.stringify(parseError, null, 2);
-        return renderHtml(state, relativeScopeUrl, relativeScriptUrl, result);
-      }
-      Promise.all(importedScriptsPromises)
-        .then((importedScriptsSources) => {
-          const importedScripts = {};
-          importedScriptsSources.map((script, i) => {
-            // Make sure trailing source map comments don't cause issues
-            importedScripts[
-              importedScriptsUrls[i]
-            ] = `${importedScriptsSources[i]}\n`;
-          });
-          result.importedScripts = importedScripts;
-          return result;
-        })
-        .then(() => {
-          // Some events may be hidden in imported scripts, so analyze them, too
-          const jointSources =
-            Object.keys(result.importedScripts)
-              .map((url) => {
-                return result.importedScripts[url];
-              })
-              .join("\n") + result.source;
-          try {
-            esprima.parse(jointSources, {}, (node) => {
-              // Find addEventlistener('$event') style events
-              if (
-                node.type === "CallExpression" &&
-                node.callee.type === "MemberExpression" &&
-                node.callee.property.name === "addEventListener" &&
-                node.arguments &&
-                Array.isArray(node.arguments) &&
-                node.arguments.length &&
-                node.arguments[0].type === "Literal"
-              ) {
-                result.events[node.arguments[0].value] = true;
-                // Find on$Event style events
-              } else if (
-                node.type === "ExpressionStatement" &&
-                node.expression.type === "AssignmentExpression" &&
-                node.expression.left.type === "MemberExpression" &&
-                node.expression.left.object.name === "self" &&
-                node.expression.left.property.type === "Identifier" &&
-                /^on/.test(node.expression.left.property.name)
-              ) {
-                const event = node.expression.left.property.name.replace(
-                  /^on/,
-                  "",
-                );
-                result.events[event] = true;
-              }
-            });
-          } catch (parseError) {
-            result.source = JSON.stringify(parseError, null, 2);
-            return renderHtml(
-              state,
-              relativeScopeUrl,
-              relativeScriptUrl,
-              result,
-            );
-          }
-          return renderHtml(state, relativeScopeUrl, relativeScriptUrl, result);
-        });
-    },
+const init = async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  let info;
+  try {
+    info = await runInTab(tab.id, collectPageInfo);
+  } catch (error) {
+    showStatus(
+      "🚫 Service Worker Detector can't inspect this page.",
+      h("small", {}, error.message),
+    );
+    return;
+  }
+  if (!info) {
+    showStatus("🚫 Service Worker Detector can't inspect this page.");
+    return;
+  }
+
+  const sections = [];
+  let activateScripts = () => {};
+  const serviceWorker = info.serviceWorker;
+  const swContent = [];
+  if (!info.isSecureContext && !serviceWorker) {
+    swContent.push(
+      h(
+        "p",
+        { className: "status" },
+        "🔒 Service workers need a secure context: HTTPS, or localhost.",
+      ),
+    );
+  } else if (!serviceWorker) {
+    swContent.push(
+      h(
+        "p",
+        { className: "status" },
+        "❌👷 No service worker is registered for this page.",
+      ),
+    );
+  } else {
+    swContent.push(renderRegistration(serviceWorker, tab.id));
+    if (serviceWorker.source !== null) {
+      const scripts = await loadScripts(
+        serviceWorker.scriptURL,
+        serviceWorker.source,
+        (urls) => runInTab(tab.id, fetchScripts, [urls]),
+      );
+      const rendered = renderScripts(scripts);
+      swContent.push(...rendered.elements);
+      activateScripts = rendered.activate;
+    } else if (serviceWorker.sourceError) {
+      swContent.push(
+        h(
+          "p",
+          { className: "error" },
+          `⚠️ Couldn't load the service worker script: ${serviceWorker.sourceError}`,
+        ),
+      );
+    }
+  }
+  sections.push(
+    h(
+      "details",
+      { open: true, className: "section" },
+      h("summary", {}, "👷 Service Worker"),
+      swContent,
+    ),
   );
+
+  if (info.manifest) {
+    sections.push(
+      h(
+        "details",
+        { className: "section" },
+        h("summary", {}, "📃 Web App Manifest"),
+        renderManifest(info.manifest, codeBlock),
+      ),
+    );
+  }
+  if (info.caches && (info.caches.error || info.caches.length)) {
+    const entries = info.caches.error
+      ? 0
+      : info.caches.reduce((sum, cache) => sum + cache.total, 0);
+    sections.push(
+      h(
+        "details",
+        { className: "section" },
+        h(
+          "summary",
+          {},
+          "🛢 Cache Storage",
+          info.caches.error
+            ? ""
+            : h(
+                "small",
+                {},
+                ` · ${info.caches.length} ${info.caches.length === 1 ? "cache" : "caches"}, ${entries} entries`,
+              ),
+        ),
+        renderCaches(info.caches),
+      ),
+    );
+  }
+
+  container.replaceChildren(...sections);
+  await highlightAll({ root: container, selector: "pre.code > code" });
+  activateScripts();
+  document.body.dataset.ready = "true";
+};
+
+init().catch((error) => {
+  console.error(error);
+  showStatus("⚠️ Something went wrong.", h("small", {}, error.message));
 });

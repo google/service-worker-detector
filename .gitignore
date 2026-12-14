@@ -1,4 +1,9 @@
 node_modules/
 third_party/
+dist/
 .DS_Store
 *.log
+
+# Web Store credentials and agent settings
+.env
+.claude/

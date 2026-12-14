@@ -14,149 +14,34 @@
  * limitations under the License.
  */
 
-window.browser = window.browser || window.chrome;
-
+// Tells the background script when a service worker controls the page, so it
+// can update the toolbar icon. The popup collects everything else on demand.
 (() => {
   if (!("serviceWorker" in navigator)) {
     return;
   }
-
-  // Can't call ```navigator.serviceWorker.ready``` from a contentscript,
-  // injecting it directly instead
-  const getServiceWorkerRegistration = () => {
-    return new Promise((resolve) => {
-      const script = document.createElement("script");
-      const id = "bYLvrpRKtXHyEQJLCLNNDwg1v7StbX7HHfkgK+jb8Wo=";
-      script.id = id;
-      let observer = new MutationObserver((mutations) => {
-        mutations.forEach((mutation) => {
-          if (
-            mutation.type === "attributes" &&
-            mutation.attributeName === "data-scope"
-          ) {
-            const scope = script.dataset.scope;
-            script.remove();
-            observer.disconnect();
-            observer = null;
-            return resolve(scope);
-          }
-        });
+  const report = () => {
+    const controller = navigator.serviceWorker.controller;
+    if (!controller) {
+      return;
+    }
+    chrome.runtime
+      .sendMessage({
+        type: "serviceWorkerStatus",
+        scriptURL: controller.scriptURL,
+      })
+      .catch(() => {
+        // The extension was reloaded or updated.
       });
-      observer.observe(script, { attributes: true });
-      script.textContent = `
-          navigator.serviceWorker.ready
-          .then(serviceWorkerRegistration => {
-            document.getElementById('${id}').dataset.scope =
-                serviceWorkerRegistration.scope;
-          });`;
-      document.head.appendChild(script);
-    });
   };
-
-  const serviceWorkerController = navigator.serviceWorker.controller;
-  if (!serviceWorkerController || !serviceWorkerController.scriptURL) {
-    return;
-  }
-  const result = {
-    state: serviceWorkerController.state,
-    scriptUrl: serviceWorkerController.scriptURL,
-    source: "",
-    manifest: "",
-    manifestUrl: "",
-    cacheContents: {},
-  };
-  getServiceWorkerRegistration().then((scope) => {
-    result.scope = scope;
-    const fetchOptions = {
-      credentials: "include",
-      headers: {
-        // Required according to the spec:
-        // https://w3c.github.io/ServiceWorker/#service-worker-script-request
-        "service-worker": "script",
-      },
-    };
-    fetch(result.scriptUrl, fetchOptions)
-      .then((response) => {
-        if (!response.ok) {
-          throw Error("Network response was not OK.");
-        }
-        return response.text();
-      })
-      .then((script) => {
-        result.source = script;
-        return document.querySelector('link[rel="manifest"]');
-      })
-      .then((link) => {
-        if (link && link.href) {
-          return fetch(link.href, { credentials: "include" });
-        }
-        return false;
-      })
-      .then((response) => {
-        if (!response) {
-          return false;
-        }
-        if (!response.ok) {
-          throw Error("Network response was not OK.");
-        }
-        result.manifestUrl = response.url;
-        return response.json();
-      })
-      .then((manifest) => {
-        if (manifest) {
-          result.manifest = manifest;
-        }
-        if ("caches" in window) {
-          return caches.keys();
-        }
-        return [];
-      })
-      .then((cacheNames) => {
-        const cachePromises = [];
-        const cacheContents = {};
-        cacheNames.forEach((cacheName) => {
-          cacheContents[cacheName] = [];
-          cachePromises.push(
-            caches.open(cacheName).then((cache) => cache.keys()),
-          );
-        });
-        return Promise.all(cachePromises).then((cacheResults) => {
-          const requestProperties = ["method", "url"];
-          const responsePromises = [];
-          cacheResults.forEach((cacheResult, i) => {
-            cacheResult.forEach((request) => {
-              responsePromises.push(
-                caches.match(request).then((cacheResponse) => {
-                  const serializedRequest = {};
-                  requestProperties.forEach((requestProperty) => {
-                    serializedRequest[requestProperty] =
-                      request[requestProperty];
-                  });
-                  const contentType = cacheResponse.headers.get("content-type");
-                  serializedRequest.type = cacheResponse.type;
-                  serializedRequest.mime = contentType
-                    ? contentType.split(";")[0]
-                    : "unknown";
-                  return cacheContents[cacheNames[i]].push(serializedRequest);
-                }),
-              );
-            });
-          });
-          return Promise.all(responsePromises).then(() => cacheContents);
-        });
-      })
-      .then((cacheContents) => {
-        result.cacheContents = cacheContents;
-        return browser.runtime.sendMessage(null, result);
-      })
-      .catch((fetchError) => {
-        console.log(fetchError);
-      });
-
-    browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
-      if (message.type === "getServiceWorker") {
-        sendResponse(result);
-      }
-    });
+  report();
+  // A service worker can take control after the page loaded, for example
+  // when it calls `clients.claim()` on its first installation.
+  navigator.serviceWorker.addEventListener("controllerchange", report);
+  // Pages restored from the back/forward cache get their toolbar icon reset.
+  addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+      report();
+    }
   });
 })();

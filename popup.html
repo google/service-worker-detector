@@ -1,16 +1,19 @@
+<!doctype html>
+<!--
+  Copyright 2026 Google LLC
+  SPDX-License-Identifier: Apache-2.0
+-->
 <html>
   <head>
     <meta charset="utf-8" />
     <title>Service Worker Detector</title>
-    <link rel="stylesheet" href="third_party/prism.css" />
+    <link rel="stylesheet" href="third_party/microlighter/themes/github.css" />
     <link rel="stylesheet" href="main.css" />
-    <base target="_blank" />
+    <script type="module" src="popup.js"></script>
   </head>
-  <body>
-    <div id="container">⏳👷 Parsing Service Worker Script…</div>
-    <script src="third_party/esprima.js"></script>
-    <script src="third_party/prism.js"></script>
-    <script src="third_party/beautifier.min.js"></script>
-    <script src="popup.js"></script>
+  <body data-syntax-theme="github">
+    <main id="container">
+      <p class="status">⏳👷 Inspecting the page…</p>
+    </main>
   </body>
 </html>
