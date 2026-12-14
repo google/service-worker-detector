@@ -14,28 +14,24 @@
  * limitations under the License.
  */
 
-window.browser = window.browser || window.chrome;
-
-browser.runtime.onMessage.addListener((request, sender) => {
-  if (request) {
-    browser.pageAction.setIcon({
-      tabId: sender.tab.id,
-      path: `assets/icon-${["male", "female"][Math.round(Math.random())]}.png`,
-    });
-    browser.pageAction.setTitle({
-      tabId: sender.tab.id,
-      title: `✅👷‍♀️ Active Service Worker found at ${request.scriptUrl}.`,
-    });
-    browser.pageAction.show(sender.tab.id);
-  } else {
-    browser.pageAction.setIcon({
-      tabId: sender.tab.id,
-      path: `assets/icon.png`,
-    });
-    browser.pageAction.setTitle({
-      tabId: sender.tab.id,
-      title: "❌👷‍♀️ No active Service Worker found.",
-    });
-    browser.pageAction.hide(sender.tab.id);
+// Shows the construction worker in the toolbar when a service worker controls
+// the page. Browsers reset tab-specific icons and titles on navigation, so
+// pages without a service worker get the default icon and title from the
+// manifest.
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (message?.type !== "serviceWorkerStatus" || !sender.tab?.id) {
+    return;
   }
+  const tabId = sender.tab.id;
+  chrome.action.setIcon({
+    tabId,
+    path: {
+      16: "assets/icon-worker-16.png",
+      32: "assets/icon-worker-32.png",
+    },
+  });
+  chrome.action.setTitle({
+    tabId,
+    title: `✅👷 Active service worker found at ${message.scriptURL}`,
+  });
 });

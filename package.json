@@ -1,13 +1,16 @@
 {
   "name": "service-worker-detector",
-  "version": "2.4.1",
-  "description": "This extension detects if a website registers a Service Worker.",
-  "main": "background.js",
+  "version": "3.0.0",
+  "description": "This extension detects if a website registers a service worker, and shows its code, web app manifest, and Cache Storage.",
   "scripts": {
-    "copy": "shx rm -rf ./third_party && shx mkdir ./third_party && shx cp ./node_modules/js-beautify/js/lib/beautifier.min.js ./third_party/ && shx cp ./node_modules/prismjs/prism.js ./third_party/ && shx cp ./node_modules/prismjs/themes/prism.css ./third_party/ && shx cp ./node_modules/esprima/dist/esprima.js ./third_party/",
-    "fix": "npx prettier --write .",
-    "lint": "npx eslint . --fix && npx stylelint \"**/*.css\"",
-    "prepare": "npm run copy && npm run fix && npm run lint",
+    "copy": "node scripts/copy-third-party.js",
+    "test": "npm run copy && node --test test/analyze.test.js test/e2e.test.js",
+    "test:unit": "npm run copy && node --test test/analyze.test.js",
+    "test:e2e": "npm run copy && node --test test/e2e.test.js",
+    "fix": "prettier --write .",
+    "lint": "eslint . && stylelint \"**/*.css\"",
+    "zip": "npm run copy && node scripts/zip.js",
+    "publish-store": "npm run copy && node scripts/publish.js",
     "safari": "xcrun safari-web-extension-converter . --project-location ../safari-extensions/service-worker-detector --copy-resources --swift --force --bundle-identifier com.google.googlechromelabs.service-worker-detector"
   },
   "repository": {
@@ -21,25 +24,13 @@
   },
   "homepage": "https://github.com/google/service-worker-detector#readme",
   "devDependencies": {
-    "eslint": "^8.50.0",
-    "eslint-config-google": "^0.14.0",
-    "eslint-config-prettier": "^9.0.0",
-    "esprima": "^4.0.1",
-    "js-beautify": "^1.14.9",
-    "prettier": "^3.0.3",
-    "prismjs": "^1.29.0",
-    "shx": "^0.3.4",
-    "stylelint-csstree-validator": "^3.0.0"
-  },
-  "eslintConfig": {
-    "parserOptions": {
-      "ecmaVersion": 2020,
-      "sourceType": "module"
-    },
-    "extends": [
-      "google",
-      "prettier"
-    ]
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "globals": "^17.15.0",
+    "playwright-core": "^1.66.0",
+    "stylelint": "^17.16.0",
+    "stylelint-csstree-validator": "^4.0.0"
   },
   "stylelint": {
     "plugins": [
@@ -49,7 +40,14 @@
       "csstree/validator": true
     }
   },
+  "type": "module",
   "dependencies": {
-    "stylelint": "^15.10.3"
+    "acorn": "^8.19.2",
+    "acorn-walk": "^8.3.5",
+    "microlighter": "^2.2.0",
+    "prettier": "^3.10.3"
+  },
+  "engines": {
+    "node": ">=22.12"
   }
 }

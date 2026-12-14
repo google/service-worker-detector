@@ -1,1 +1,4 @@
+node_modules/
 third_party/
+dist/
+package-lock.json
